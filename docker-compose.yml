@@ -1,19 +1,5 @@
 services:
-
-  # The 'setup' service runs a one-off script which initializes users inside
-  # Elasticsearch — such as 'logstash_internal' and 'kibana_system' — with the
-  # values of the passwords defined in the '.env' file. It also creates the
-  # roles required by some of these users.
-  #
-  # This task only needs to be performed once, during the *initial* startup of
-  # the stack. Any subsequent run will reset the passwords of existing users to
-  # the values defined inside the '.env' file, and the built-in roles to their
-  # default permissions.
-  #
-  # By default, it is excluded from the services started by 'docker compose up'
-  # due to the non-default profile it belongs to. To run it, either provide the
-  # '--profile=setup' CLI flag to Compose commands, or "up" the service by name
-  # such as 'docker compose up setup'.
+  # --- ELK Stack ---
   setup:
     profiles:
       - setup
@@ -39,13 +25,6 @@ services:
     depends_on:
       - elasticsearch
 
-  # The 'kibana-genkeys' service runs a one-off command which generates and
-  # prints encryption keys for Kibana.
-  #
-  # By default, it is excluded from the services started by 'docker compose up'
-  # due to the non-default profile it belongs to. To run it, either provide the
-  # '--profile=setup' CLI flag to Compose commands, or "up" the service by name
-  # such as 'docker compose up kibana-genkeys'.
   kibana-genkeys:
     profiles:
       - setup
@@ -72,12 +51,7 @@ services:
     environment:
       node.name: elasticsearch
       ES_JAVA_OPTS: -Xms512m -Xmx512m
-      # Bootstrap password.
-      # Used to initialize the keystore during the initial startup of
-      # Elasticsearch. Ignored on subsequent runs.
       ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:-}
-      # Use single node discovery in order to disable production mode and avoid bootstrap checks.
-      # see: https://www.elastic.co/docs/deploy-manage/deploy/self-managed/bootstrap-checks
       discovery.type: single-node
     networks:
       - elk
@@ -91,6 +65,8 @@ services:
     volumes:
       - ./logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro,Z
       - ./logstash/pipeline:/usr/share/logstash/pipeline:ro,Z
+      - ./nginx/logs:/var/log/nginx:ro
+      - ./logstash/geoip:/usr/share/logstash/geoip:ro
     ports:
       - 5044:5044
       - 50000:50000/tcp
@@ -122,9 +98,61 @@ services:
       - elasticsearch
     restart: unless-stopped
 
-networks:
-  elk:
-    driver: bridge
+  # --- WordPress Stack ---
+  db:
+    image: mysql:8.0
+    container_name: wp-db
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: wordpress
+      MYSQL_USER: wpuser
+      MYSQL_PASSWORD: wppassword
+    volumes:
+      - db_data:/var/lib/mysql
+    networks:
+      - wp-network
+
+  wordpress:
+    image: wordpress:php8.2-fpm
+    container_name: wp-app
+    depends_on:
+      - db
+    restart: always
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: wpuser
+      WORDPRESS_DB_PASSWORD: wppassword
+      WORDPRESS_DB_NAME: wordpress
+    volumes:
+      - wp_data:/var/www/html
+    networks:
+      - wp-network
+
+  nginx:
+    image: nginx:latest
+    container_name: wp-nginx
+    depends_on:
+      - wordpress
+    restart: always
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d
+      - ./nginx/snippets:/etc/nginx/snippets
+      - wp_data:/var/www/html
+      - ./nginx/logs:/var/log/nginx
+    networks:
+      - wp-network
+      - elk   # Tambahkan agar bisa kirim log ke ELK
 
 volumes:
+  db_data:
+  wp_data:
   elasticsearch:
+
+networks:
+  wp-network:
+    driver: bridge
+  elk:
+    driver: bridge
